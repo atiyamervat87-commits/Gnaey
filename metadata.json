@@ -1,0 +1,6 @@
+{
+  "name": "عبقرينو — غرفة استشارة المستشار الجنائي",
+  "description": "المنصة الملكية الذكية لإدارة القضايا الجنائية والمرافعات مع المستشار الجنائي",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

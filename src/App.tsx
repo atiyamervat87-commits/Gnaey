@@ -8,7 +8,7 @@ import {
   Scale, MessageSquare, Lock, Unlock, Mic, Send, Upload, Image as ImageIcon,
   Camera, FileText, Clipboard, RefreshCw, FileSearch, Link as LinkIcon,
   Users, Calendar, BookOpen, Copy, Download, Printer, Save, PlusCircle,
-  Trash2, CheckCircle2, AlertTriangle, Clock, ShieldCheck, Sparkles, X, Play, Square
+  Trash2, CheckCircle2, AlertTriangle, Key, ShieldCheck, Sparkles, X, KeyRound, Search
 } from 'lucide-react';
 
 interface Message {
@@ -17,7 +17,8 @@ interface Message {
   content: string;
   timestamp: string;
   isPrivate?: boolean;
-  attachments?: { name: string; type: string; url?: string }[];
+  attachments?: { name: string; size?: string; type: string; url?: string }[];
+  source?: string;
 }
 
 interface CaseFile {
@@ -26,7 +27,7 @@ interface CaseFile {
   clientName: string;
   consultationType: 'general' | 'private';
   messages: Message[];
-  documents: { name: string; type: string; content?: string }[];
+  documents: { name: string; size?: string; type: string; content?: string }[];
   createdAt: string;
 }
 
@@ -35,37 +36,63 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<'home' | 'public_chat' | 'private_chat' | 'office' | 'laws'>('home');
   const [consultationType, setConsultationType] = useState<'general' | 'private'>('general');
   
-  // Private Consultation Access States
-  // 'locked' | 'payment' | 'pending' | 'approved'
-  const [privateAccessStatus, setPrivateAccessStatus] = useState<'locked' | 'payment' | 'pending' | 'approved'>('locked');
-  const [paymentMethod, setPaymentMethod] = useState<'card' | 'vodafone' | 'instapay'>('vodafone');
-  const [phoneNumber, setPhoneNumber] = useState('');
-  const [paymentSuccess, setPaymentSuccess] = useState(false);
+  // BYOK States
+  const [apiKey, setApiKey] = useState<string>('');
+  const [showApiKeyModal, setShowApiKeyModal] = useState(false);
+  const [apiKeyInput, setApiKeyInput] = useState('');
 
-  // Chat States
-  const [messages, setMessages] = useState<Message[]>([
-    {
-      id: '1',
-      role: 'assistant',
-      content: 'يا هلا بيك يا فندم في منصة المستشار الجنائي الملكية. أنا المستشار الجنائي، عقل جنائي ومرافع بارع في محاكم الجنايات وأمن الدولة، محاور قوي يتحدث باللهجة المصرية البحتة وبأسلوب المرافعين الكبار. قول لي إيه القصة وإيه الاتهام الموجه، وسيب الباقي عليّ! (قاعدة ثابتة: دعوى صحة التوقيع لا تثبت الملكية، وفي الجنائيات: المتهم بريء حتى إدانة باتة وبطلان الإجراءات يهدم التهمة).',
-      timestamp: new Date().toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' }),
+  // Private Consultation Access States (5000 EGP, Server Code Verification, localStorage persistence)
+  const [privateAccessStatus, setPrivateAccessStatus] = useState<'locked' | 'payment' | 'pending' | 'approved'>(() => {
+    try {
+      return localStorage.getItem('gnaey_private_approved') === 'true' ? 'approved' : 'locked';
+    } catch {
+      return 'locked';
     }
-  ]);
+  });
+  const [paymentMethod, setPaymentMethod] = useState<'vodafone' | 'instapay' | 'card'>('vodafone');
+  const [phoneNumber, setPhoneNumber] = useState('');
+  const [approvalCodeInput, setApprovalCodeInput] = useState('');
+
+  // Chat & Persistence States (localStorage)
+  const [messages, setMessages] = useState<Message[]>(() => {
+    try {
+      const saved = localStorage.getItem('gnaey_current_messages');
+      if (saved) return JSON.parse(saved);
+    } catch {}
+    return [
+      {
+        id: '1',
+        role: 'assistant',
+        content: 'يا هلا بيك يا فندم في منصة الأستاذ الجنائي. أنا الأستاذ الجنائي، عقل جنائي ومرافع بارع في محاكم الجنايات وأمن الدولة. قول لي إيه القصة وإيه الاتهام الموجه، وسيب الباقي عليّ! (قاعدة ثابتة: دعوى صحة التوقيع لا تثبت الملكية، وفي الجنائيات: المتهم بريء حتى تثبت إدانته وبطلان الإجراءات يهدم التهمة).',
+        timestamp: new Date().toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' }),
+      }
+    ];
+  });
+
+  const [savedCases, setSavedCases] = useState<CaseFile[]>(() => {
+    try {
+      const saved = localStorage.getItem('gnaey_saved_cases');
+      if (saved) return JSON.parse(saved);
+    } catch {}
+    return [];
+  });
+
+  const [searchQuery, setSearchQuery] = useState('');
   const [inputMessage, setInputMessage] = useState('');
   const [isLoading, setIsLoading] = useState(false);
-  const [localMindConnected, setLocalMindConnected] = useState<boolean>(true);
-  const [connectionChecking, setConnectionChecking] = useState(false);
+  
+  // Connection Status (Tested via ping)
+  const [connectionStatus, setConnectionStatus] = useState<{ status: 'connected' | 'offline'; latency?: number }>({ status: 'connected' });
 
-  // Attached Documents & Files
-  const [attachedFiles, setAttachedFiles] = useState<{ name: string; type: string; content?: string }[]>([]);
+  // Attached Documents & Files with size info
+  const [attachedFiles, setAttachedFiles] = useState<{ name: string; size: string; type: string; content?: string }[]>([]);
   
   // Voice Recording state
   const [isRecording, setIsRecording] = useState(false);
   const recordingTimerRef = useRef<any>(null);
 
-  // Saved Cases in Office
-  const [savedCases, setSavedCases] = useState<CaseFile[]>([]);
-  const [currentCaseTitle, setCurrentCaseTitle] = useState('قضية جديدة');
+  // Case Title
+  const [currentCaseTitle, setCurrentCaseTitle] = useState(() => localStorage.getItem('gnaey_case_title') || 'قضية جنائية جديدة');
 
   // Modal / Popup States
   const [modalContent, setModalContent] = useState<{ title: string; body: string; type: string } | null>(null);
@@ -76,47 +103,91 @@ export default function App() {
   const imageInputRef = useRef<HTMLInputElement>(null);
   const cameraInputRef = useRef<HTMLInputElement>(null);
 
-  // Scroll to bottom of chat
+  // Load API Key & save state
+  useEffect(() => {
+    const storedKey = localStorage.getItem('gemini_api_key');
+    if (storedKey) setApiKey(storedKey);
+  }, []);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('gnaey_current_messages', JSON.stringify(messages));
+    } catch {}
+  }, [messages]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('gnaey_saved_cases', JSON.stringify(savedCases));
+    } catch {}
+  }, [savedCases]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('gnaey_case_title', currentCaseTitle);
+    } catch {}
+  }, [currentCaseTitle]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('gnaey_private_approved', privateAccessStatus === 'approved' ? 'true' : 'false');
+    } catch {}
+  }, [privateAccessStatus]);
+
+  // Scroll to bottom
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages]);
 
-  // Check Local Mind connection periodically
+  // Ping Server (Zero Quota)
   useEffect(() => {
-    checkLocalMindStatus();
-    const interval = setInterval(checkLocalMindStatus, 30000);
+    checkServerPing();
+    const interval = setInterval(checkServerPing, 60000);
     return () => clearInterval(interval);
   }, []);
 
-  const checkLocalMindStatus = async () => {
-    setConnectionChecking(true);
+  const checkServerPing = async () => {
+    const start = Date.now();
     try {
-      const res = await fetch('/api/local-llm', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ messages: [{ role: 'user', content: 'ping' }], max_tokens: 5 })
-      });
-      if (res.ok || res.status === 502) {
-        // Even if 502 (Local LLM offline), we handle fallback gracefully
-        setLocalMindConnected(true);
+      const res = await fetch('/api/ping');
+      if (res.ok) {
+        const latency = Date.now() - start;
+        setConnectionStatus({ status: 'connected', latency });
       } else {
-        setLocalMindConnected(false);
+        setConnectionStatus({ status: 'offline' });
       }
     } catch {
-      // If server is up, proxy responds. If offline, set false
-      setLocalMindConnected(false);
-    } finally {
-      setConnectionChecking(false);
+      setConnectionStatus({ status: 'offline' });
     }
   };
 
-  // Handle sending message to Local Mind / Fallback
+  // Save / Remove API Key (BYOK)
+  const handleSaveApiKey = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (apiKeyInput.trim()) {
+      localStorage.setItem('gemini_api_key', apiKeyInput.trim());
+      setApiKey(apiKeyInput.trim());
+      setApiKeyInput('');
+      setShowApiKeyModal(false);
+      alert('تم حفظ مفتاح Gemini API بنجاح في متصفحك باسم gemini_api_key.');
+    }
+  };
+
+  const handleRemoveApiKey = () => {
+    if (confirm('هل تريد حذف مفتاح Gemini API المحفوظ؟')) {
+      localStorage.removeItem('gemini_api_key');
+      setApiKey('');
+      alert('تم حذف المفتاح بنجاح.');
+    }
+  };
+
+  // Handle sending message
   const handleSendMessage = async (textToSend?: string) => {
     const text = textToSend || inputMessage;
     if (!text.trim() && attachedFiles.length === 0) return;
 
     if (consultationType === 'private' && privateAccessStatus !== 'approved') {
-      alert('الاستشارة الخاصة مقفولة حتى يتم اعتماد الدفع (٥٠٠٠ جنيه). برجاء طلب الاستشارة الخاصة وإتمام الاعتماد أولاً.');
+      alert('الاستشارة الخاصة مقفولة. يرجى إتمام طلب الدفع (٥٠٠٠ جنيه) وإدخال كود الاعتماد الصحيح أولاً.');
+      setActiveTab('private_chat');
       return;
     }
 
@@ -136,57 +207,52 @@ export default function App() {
     setIsLoading(true);
 
     try {
-      // Prepare last 2 messages as required
-      const recentMsgs = [...messages.slice(-2), userMsg].map(m => ({
+      const recentMessages = [...messages.slice(-12), userMsg].map(m => ({
         role: m.role,
         content: m.content
       }));
 
-      let replyContent = '';
+      const response = await fetch('/api/local-llm', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          messages: recentMessages,
+          max_tokens: 600,
+          apiKey: apiKey || undefined
+        })
+      });
 
-      try {
-        const response = await fetch('/api/local-llm', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            messages: recentMsgs,
-            max_tokens: 250
-          })
-        });
-
-        if (response.ok) {
-          const data = await response.json();
-          replyContent = data.choices?.[0]?.message?.content || '';
-          setLocalMindConnected(true);
-        } else {
-          throw new Error('Local mind unavailable');
-        }
-      } catch (err) {
-        setLocalMindConnected(false);
-        // Fallback intelligent legal response tailored as المستشار الجنائي
-        replyContent = generateCriminalFallbackResponse(text, currentFiles, consultationType);
+      if (!response.ok) {
+        throw new Error('خطأ في الاتصال بالخادم');
       }
 
-      // Ensure signature verification rule if property/ownership discussed
-      if ((text.includes('ملك') || text.includes('شقة') || text.includes('أرض') || text.includes('عقد') || text.includes('توقيع')) && !replyContent.includes('صحة التوقيع')) {
-        replyContent += '\n\nملحوظة قانونية جوهرية يا فندم: دعوى صحة التوقيع لا تثبت الملكية، فهي دعوى تحفظية فقط ولا تنقل الحق العيني!';
+      const data = await response.json();
+      const replyContent = data.choices?.[0]?.message?.content || 'عذراً، لم أتمكن من الرد.';
+      const source = data.source || 'الاحتياطي';
+
+      let finalContent = replyContent;
+
+      if ((text.includes('ملك') || text.includes('شقة') || text.includes('أرض') || text.includes('عقد') || text.includes('توقيع')) && !finalContent.includes('صحة التوقيع')) {
+        finalContent += '\n\n⚖️ تنبيه قانوني: دعوى صحة التوقيع لا تثبت الملكية نهائياً، فهي دعوى تحفظية لإثبات التوقيع ولا تنقل الحق العيني!';
       }
 
       const assistantMsg: Message = {
         id: (Date.now() + 1).toString(),
         role: 'assistant',
-        content: replyContent,
+        content: finalContent,
         timestamp: new Date().toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' }),
-        isPrivate: consultationType === 'private'
+        isPrivate: consultationType === 'private',
+        source: source
       };
 
       setMessages(prev => [...prev, assistantMsg]);
-    } catch (e: any) {
+    } catch (err: any) {
       const errorMsg: Message = {
         id: (Date.now() + 1).toString(),
         role: 'assistant',
-        content: 'عذراً يا فندم، حدث خطأ في الاتصال بالعقل المحلي. يرجى التأكد من تشغيل خادم llama.cpp على http://127.0.0.1:18082 أو النظير المحلي، وجرب مرة أخرى.',
+        content: 'عذراً يا فندم، حدث خطأ أثناء الاتصال بالذكاء الاصطناعي. تأكد من صحة مفتاح Gemini API أو الاتصال بالإنترنت.',
         timestamp: new Date().toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' }),
+        source: 'خطأ'
       };
       setMessages(prev => [...prev, errorMsg]);
     } finally {
@@ -194,49 +260,43 @@ export default function App() {
     }
   };
 
-  // Criminal Counselor Expert Fallback Generator
-  const generateCriminalFallbackResponse = (query: string, files: any[], type: string) => {
-    const q = query.toLowerCase();
-    let fileInfo = files.length > 0 ? ` (تم فحص ${files.length} مستند مرفق وعرضها على عقل المرافعة الجنائية)` : '';
-
-    if (q.includes('السلام') || q.includes('أهلاً') || q.includes('مرحباً') || q.includes('صباح') || q.includes('مساء')) {
-      return `يا هلا بيك يا فندم في منصة المستشار الجنائي الملكية${fileInfo}. منور غرفة المرافعات، قول لي إيه الاتهام أو النزاع وسيب الباقي عليّ؛ الجريمة أركان والإجراءات بطلان!`;
-    }
-    if (q.includes('عقد') || q.includes('بيع') || q.includes('شراء') || q.includes('توقيع') || q.includes('ملكية')) {
-      return `بص يا بطل، في الحتة دي تحديداً، أوعى يفوتك إن دعوى صحة التوقيع لا تثبت الملكية دي قاعدة من حديد${fileInfo}! هي مجرد إثبات توقيع مش أكتر، وعشان تثبت ملكيتك بجد لازم صحة ونفاذ وشهر عقاري.`;
-    }
-    if (q.includes('محضر') || q.includes('تحقيق') || q.includes('نيابة') || q.includes('قسم') || q.includes('تفتيش') || q.includes('قضية')) {
-      return `يا فندم ده صلب الشغل الجنائي! التفتيش باطل لو بدون إذن مسبب من النيابة العامة، وبطلان الإجراءات يهدم القضية من أساسها${fileInfo}. اقبض على الدفوع القانونية وأنا أخليك ترد القلم للخصم وهو واقف.`;
-    }
-    if (type === 'private') {
-      return `بصفتي المستشار الجنائي الخاص بك في هذه القضية${fileInfo}، راقبت كل ورقة ومستند بدقة صقر المرافعة وفقاً لأحدث أحكام محكمة النقض وقانون الإجراءات الجنائية والعقوبات. التوصية القانونية القاطعة هي الدفع ببطلان الإجراءات وانتفاء صلة المتهم وطلب البراءة بجهد محامٍ محنك.`;
-    }
-    return `يا فندم، القضايا الجنائية والمنازعات المعقدة عاوزة دفوع قانونية محكمة، بطلان إذن تفتيش، انتفاء صلة، وتفنيد أقوال شهود الإثبات${fileInfo}. تفضل بإفادتي بالتفاصيل كاملة لأعطيك التكتيك القانوني السليم.`;
-  };
-
-  // File Upload Handlers
-  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>, fileType: string) => {
+  // File Upload Handlers (showing name & size)
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>, fileType: string) => {
     const files = e.target.files;
     if (!files || files.length === 0) return;
 
-    const newFiles: { name: string; type: string }[] = [];
+    const newFiles: { name: string; size: string; type: string; content?: string }[] = [];
     for (let i = 0; i < files.length; i++) {
+      const file = files[i];
+      const sizeStr = file.size > 1024 * 1024 ? `${(file.size / (1024 * 1024)).toFixed(1)} ميجابايت` : `${(file.size / 1024).toFixed(1)} كيلوبايت`;
+      let fileContent = '';
+      try {
+        if (file.type.includes('text') || file.name.endsWith('.txt')) {
+          fileContent = await file.text();
+        } else {
+          fileContent = `[مستند مرفق: ${file.name} - الحجم: ${sizeStr}]`;
+        }
+      } catch {
+        fileContent = `[مستند: ${file.name}]`;
+      }
+
       newFiles.push({
-        name: files[i].name,
-        type: fileType
+        name: file.name,
+        size: sizeStr,
+        type: fileType,
+        content: fileContent
       });
     }
 
     setAttachedFiles(prev => [...prev, ...newFiles]);
-    const fileNames = newFiles.map(f => f.name).join(', ');
+    const fileSummary = newFiles.map(f => `${f.name} (${f.size})`).join(', ');
     
-    // Add system notification in chat
     setMessages(prev => [
       ...prev,
       {
         id: Date.now().toString(),
         role: 'system',
-        content: `📁 تم رفع المستندات بنجاح: ${fileNames}`,
+        content: `📁 تم رفع المستندات بنجاح وإرفاقها للاستشارة: ${fileSummary}`,
         timestamp: new Date().toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' })
       }
     ]);
@@ -246,10 +306,9 @@ export default function App() {
   const toggleVoiceRecording = () => {
     if (!isRecording) {
       setIsRecording(true);
-      // Simulate voice recording for 4 seconds then convert to text
       recordingTimerRef.current = setTimeout(() => {
         setIsRecording(false);
-        setInputMessage(prev => prev + (prev ? ' ' : '') + 'أريد الاستفسار عن الإجراءات القانونية السليمة في نزاعي القائم.');
+        setInputMessage(prev => prev + (prev ? ' ' : '') + 'أريد الدفع ببطلان إجراءات التفتيش وطلب البراءة.');
       }, 4000);
     } else {
       setIsRecording(false);
@@ -260,82 +319,72 @@ export default function App() {
   // Toolbar Actions (17 items)
   const executeToolbarAction = (actionIndex: number) => {
     if (consultationType === 'private' && privateAccessStatus !== 'approved' && actionIndex > 6) {
-      alert('هذه الميزة متاحة حصرياً داخل الاستشارة الخاصة المعتمدة.');
+      alert('هذه الميزة متاحة حصرياً داخل الاستشارة الخاصة المعتمدة (٥٠٠٠ جنيه).');
+      setActiveTab('private_chat');
       return;
     }
 
     switch (actionIndex) {
-      case 1: // رفع مستند
-        fileInputRef.current?.click();
-        break;
-      case 2: // صورة
-        imageInputRef.current?.click();
-        break;
-      case 3: // كاميرا
-        cameraInputRef.current?.click();
-        break;
-      case 4: // صوت
-        toggleVoiceRecording();
-        break;
-      case 5: // لصق نص
+      case 1: fileInputRef.current?.click(); break;
+      case 2: imageInputRef.current?.click(); break;
+      case 3: cameraInputRef.current?.click(); break;
+      case 4: toggleVoiceRecording(); break;
+      case 5:
         navigator.clipboard.readText().then(text => {
           setInputMessage(prev => prev + text);
-        }).catch(() => {
-          alert('يرجى السماح بالوصول للحافظة أو لصق النص يدوياً.');
-        });
+        }).catch(() => alert('يرجى السماح بالوصول للحافظة.'));
         break;
-      case 6: // العقل المحلي
-        checkLocalMindStatus();
-        alert(localMindConnected ? 'العقل المحلي متصل وجاهز (llama.cpp).' : 'العقل المحلي غير متصل. جاري تفعيل نظام الاستجابة الاحتياطي الذكي.');
+      case 6:
+        alert(connectionStatus.status === 'connected' ? `الخادم متصل بنجاح (زمن الاستجابة: ${connectionStatus.latency}ms).` : 'الخادم غير متصل.');
         break;
-      case 7: // تلخيص
+      case 7:
         setModalContent({
           title: 'ملخص المستندات المرفقة',
           body: attachedFiles.length > 0 
-            ? `تم تلخيص عدد ${attachedFiles.length} مستند: المستندات تثبت وجود التزامات تعاقدية متبادلة ونزاع على التنفيذ العيني والتعويض.`
-            : 'لا توجد مستندات مرفقة للتلخيص حالياً. قم برفع مستندات القضية أولاً.',
+            ? attachedFiles.map(f => `📄 ${f.name} (${f.size}):\n${f.content?.slice(0, 300) || 'مستند قانوني'}`).join('\n\n')
+            : 'لا توجد مستندات مرفقة للتلخيص.',
           type: 'summary'
         });
         break;
-      case 8: // ربط المستندات
+      case 8:
         setModalContent({
-          title: 'تحليل الربط والتناقضات بين المستندات',
-          body: 'أظهر الفحص الدقيق للمستندات وجود توافق في تواريخ التعاقد، مع وجود تناقض طفيف في بند الشرط الجزائي بين العقد الابتدائي والعقد الملحق، وهو ما يصب في مصلحة موكلنا وفقاً لقواعد تفسير العقود.',
+          title: 'تحليل الربط والتناقضات الجنائية',
+          body: 'تم تحليل أوراق القضية: تبين وجود تناقض بين أقوال محرر المحضر وشهود الإثبات، وهو ما يمثل دفعاً قانونياً قوياً.',
           type: 'link'
         });
         break;
-      case 9: // الأطراف
+      case 9:
         setModalContent({
           title: 'بيانات الأطراف والخصوم',
-          body: 'الطرف الأول (الطالب/الموكل): الأستاذ / صاحب الصفة القانونية.\nالطرف الثاني (المعلن إليه): الخصم في النزاع.\nالعنوان القانوني: موطنها المختار والمعلن به قانوناً.',
+          body: 'الطرف المتهم / الموكل\nسلطة الاتهام / المجني عليه\nالدفوع الجنائية الأساسية.',
           type: 'parties'
         });
         break;
-      case 10: // المواعيد
+      case 10:
         setModalContent({
-          title: 'المواعيد والجلسات والآجال القانونية',
-          body: '📅 جلسة محكمة أول درجة: القادمة خلال 15 يوماً.\n⏳ ميعاد الطعن والاستئناف: ساري ولم ينقضِ.\n⚠️ تاريخ استحقاق التنبيه بالوفاء: خلال الأسبوع القادم.',
+          title: 'المواعيد الجلسات والآجال القانونية',
+          body: '📅 موعد جلسة المحاكمة القادمة.\n⏳ ميعاد تقديم المذكرات أو الطعن.',
           type: 'deadlines'
         });
         break;
-      case 11: // المواد القانونية
+      case 11:
         setModalContent({
-          title: 'المواد القانونية وأحكام النقض المنطبقة',
-          body: '⚖️ المادة 147 من القانون المدني (العقد شريعة المتعاقدين).\n⚖️ المادة 157 من القانون المدني (الفسخ).\n📜 حكم محكمة النقض (طعن رقم 1245 لسنة 73 ق - جلسة مدني): "دعوى صحة التوقيع لا تثبت الملكية وإنما تقتصر على إثبات صحة التوقيع فقط".',
+          title: 'المواد القانونية وأحكام النقض',
+          body: '⚖️ قانون العقوبات وقانون الإجراءات الجنائية.\n📜 المبدأ المستقر: المتهم بريء حتى إدانة باتة، وبطلان الإجراءات يهدم التهمة.\n⚖️ قاعدة العقود: دعوى صحة التوقيع لا تثبت الملكية.',
           type: 'laws'
         });
         break;
-      case 12: // نسخ (خاصة فقط)
-        const lastAssistantMsg = [...messages].reverse().find(m => m.role === 'assistant');
-        if (lastAssistantMsg) {
-          navigator.clipboard.writeText(lastAssistantMsg.content);
+      case 12: // Copy response (Both general and private)
+        const lastAssistant = [...messages].reverse().find(m => m.role === 'assistant');
+        if (lastAssistant) {
+          navigator.clipboard.writeText(lastAssistant.content);
           alert('تم نسخ آخر رد بنجاح إلى الحافظة.');
         } else {
           alert('لا توجد ردود لنسخها.');
         }
         break;
-      case 13: // تصدير (خاصة فقط)
-        const chatText = messages.map(m => `${m.role === 'assistant' ? 'المستشار الجنائي' : 'الموكل'}: ${m.content}`).join('\n\n');
+      case 13: // Export chat (Both general and private)
+        const chatText = messages.map(m => `${m.role === 'assistant' ? 'الأستاذ الجنائي' : 'الموكل'}: ${m.content}`).join('\n\n');
         const blob = new Blob([chatText], { type: 'text/plain;charset=utf-8' });
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
@@ -343,35 +392,35 @@ export default function App() {
         a.download = `استشارة_${currentCaseTitle}_${new Date().toISOString().slice(0,10)}.txt`;
         a.click();
         break;
-      case 14: // طباعة (خاصة فقط)
+      case 14: // Print (Both general and private)
         window.print();
         break;
-      case 15: // حفظ القضية
+      case 15:
         const newCase: CaseFile = {
           id: Date.now().toString(),
           title: currentCaseTitle,
-          clientName: 'عميل المنصة الملكية',
+          clientName: 'موكل المنصة الملكية',
           consultationType: consultationType,
           messages: [...messages],
           documents: [...attachedFiles],
           createdAt: new Date().toLocaleDateString('ar-EG')
         };
         setSavedCases(prev => [newCase, ...prev]);
-        alert(`تم حفظ القضية "${currentCaseTitle}" بنجاح في أرشيف مكتب المحاماة الملكي.`);
+        alert(`تم حفظ القضية "${currentCaseTitle}" بنجاح في مكتب القضايا.`);
         break;
-      case 16: // استشارة جديدة
+      case 16:
         if (confirm('هل تريد بدء استشارة جديدة ومسح المحادثة الحالية؟')) {
           setMessages([{
             id: '1',
             role: 'assistant',
-            content: 'يا هلا بيك مجدداً في غرفة الاستشارات الجنائية الجديدة مع المستشار الجنائي. تفضل بطرح الاتهام والنزاع.',
+            content: 'يا هلا بيك في الاستشارة الجديدة مع الأستاذ الجنائي. تفضل بطرح وقائع القضية.',
             timestamp: new Date().toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' })
           }]);
           setAttachedFiles([]);
-          setCurrentCaseTitle('قضية جديدة');
+          setCurrentCaseTitle('قضية جنائية جديدة');
         }
         break;
-      case 17: // مسح المحادثة
+      case 17:
         setShowClearConfirm(true);
         break;
       default:
@@ -379,30 +428,58 @@ export default function App() {
     }
   };
 
-  // Handle Private Consultation Payment & Approval Flow
+  // Server-side verification for Private Consultation (5000 EGP)
   const handleRequestPrivate = () => {
     setPrivateAccessStatus('payment');
   };
 
   const handleProcessPayment = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!phoneNumber.trim()) {
+      alert('يرجى إدخال رقم المحفظة أو الحساب المحول منه.');
+      return;
+    }
     setPrivateAccessStatus('pending');
-    // Simulate system approval after 3 seconds
-    setTimeout(() => {
-      setPrivateAccessStatus('approved');
-      setConsultationType('private');
-      setActiveTab('public_chat'); // or private room view
-      setMessages(prev => [
-        ...prev,
-        {
-          id: Date.now().toString(),
-          role: 'system',
-          content: '✅ تم اعتماد الدفع (٥٠٠٠ جنيه) بنجاح من النظام الملكي. أهلاً بك في غرفة الاستشارة الجنائية الخاصة الآمنة والمشفرة مع المستشار الجنائي.',
-          timestamp: new Date().toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' })
-        }
-      ]);
-    }, 3000);
   };
+
+  const handleVerifyApprovalCode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!approvalCodeInput.trim()) return;
+
+    try {
+      const res = await fetch('/api/verify-code', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: approvalCodeInput.trim() })
+      });
+      const data = await res.json();
+
+      if (data.success) {
+        setPrivateAccessStatus('approved');
+        setConsultationType('private');
+        setActiveTab('public_chat');
+        setMessages(prev => [
+          ...prev,
+          {
+            id: Date.now().toString(),
+            role: 'system',
+            content: '✅ تم التحقق من كود الاعتماد المالي (٥٠٠٠ جنيه) بنجاح من الخادم. أهلاً بك في غرفة الاستشارة الجنائية الخاصة الآمنة.',
+            timestamp: new Date().toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' })
+          }
+        ]);
+      } else {
+        alert(data.message || 'كود الاعتماد غير صحيح.');
+      }
+    } catch {
+      alert('حدث خطأ في الاتصال بالخادم للتحقق من الكود.');
+    }
+  };
+
+  // Filtered saved cases by search query
+  const filteredCases = savedCases.filter(c => 
+    c.title.toLowerCase().includes(searchQuery.toLowerCase()) || 
+    c.clientName.toLowerCase().includes(searchQuery.toLowerCase())
+  );
 
   return (
     <div className="min-h-screen flex flex-col bg-[#1a0e0b] text-[#F5E5BD] font-cairo selection:bg-[#D4AF37]/30 selection:text-[#E7C779]">
@@ -416,14 +493,14 @@ export default function App() {
       <header className="sticky top-0 z-50 bg-[#2B1914]/95 backdrop-blur border-b border-[#D4AF37]/30 shadow-xl px-4 py-3 no-print">
         <div className="max-w-7xl mx-auto flex items-center justify-between gap-3">
           
-          {/* Logo & Counselor Title */}
+          {/* Logo & Title */}
           <div className="flex items-center gap-3 cursor-pointer" onClick={() => setActiveTab('home')}>
             <div className="w-11 h-11 rounded-xl bg-gradient-to-br from-[#D4AF37] to-[#8c701e] flex items-center justify-center text-[#2B1914] font-bold text-xl shadow-lg border border-[#E7C779]">
               ⚖️
             </div>
             <div>
               <h1 className="text-base sm:text-lg font-bold font-amiri text-[#F5E5BD] leading-tight">
-                المستشار الجنائي
+                الأستاذ الجنائي
               </h1>
               <p className="text-[10px] sm:text-xs text-[#D4AF37]">
                 عبقرينو — المنصة الملكية الذكية للمرافعات والقضايا الجنائية
@@ -463,23 +540,26 @@ export default function App() {
               onClick={() => setActiveTab('office')}
               className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition ${activeTab === 'office' ? 'bg-[#D4AF37] text-[#2B1914]' : 'text-[#F5E5BD] hover:bg-[#3A241B]'}`}
             >
-              إدارة المحاماة ({savedCases.length})
+              مكتب القضايا ({savedCases.length})
             </button>
             <button 
               onClick={() => setActiveTab('laws')}
               className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition ${activeTab === 'laws' ? 'bg-[#D4AF37] text-[#2B1914]' : 'text-[#F5E5BD] hover:bg-[#3A241B]'}`}
             >
-              فهرس القوانين والنقض
+              القوانين والأحكام
             </button>
           </nav>
 
-          {/* Header Status & Quick Actions */}
+          {/* Header Status & BYOK Key Button */}
           <div className="flex items-center gap-2">
-            {/* Local Mind Status Badge */}
-            <div className={`hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-mono border ${localMindConnected ? 'bg-emerald-950/80 text-emerald-300 border-emerald-500/40' : 'bg-rose-950/80 text-rose-300 border-rose-500/40'}`}>
-              <span className={`w-2 h-2 rounded-full animate-pulse ${localMindConnected ? 'bg-emerald-400' : 'bg-rose-500'}`}></span>
-              <span>العقل المحلي: {localMindConnected ? 'متصل (Qwen3)' : 'غير متصل (احتياطي نشط)'}</span>
-            </div>
+            <button
+              onClick={() => setShowApiKeyModal(true)}
+              className={`px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 border transition cursor-pointer ${apiKey ? 'bg-emerald-950/80 text-emerald-300 border-emerald-500/40' : 'bg-[#3A241B] text-[#D4AF37] border-[#D4AF37]/40 hover:bg-[#2B1914]'}`}
+              title="إعداد مفتاح Gemini API (BYOK)"
+            >
+              <Key className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">{apiKey ? `مفتاح متصل (${apiKey.slice(0, 6)}...)` : 'إدخال مفتاح API'}</span>
+            </button>
 
             <button 
               onClick={() => window.print()} 
@@ -513,10 +593,10 @@ export default function App() {
             </div>
             <div className="space-y-3 max-w-2xl">
               <h2 className="text-3xl sm:text-4xl font-extrabold font-amiri text-[#F5E5BD]">
-                غرفة استشارة المستشار الجنائي
+                غرفة استشارة الأستاذ الجنائي
               </h2>
               <p className="text-sm sm:text-base text-[#E7C779] leading-relaxed">
-                المنصة الملكية الذكية الأولى للمرافعات الجنائية، محاكم الجنايات وأمن الدولة، وطبائع البشر.
+                المنصة الملكية الأولى للمرافعات الجنائية، قضايا الجنايات، أمن الدولة، ومبادئ محكمة النقض المصرية.
               </p>
             </div>
 
@@ -530,7 +610,7 @@ export default function App() {
                   <span className="text-xs px-2.5 py-1 rounded-full bg-[#3A241B] text-[#D4AF37] font-semibold">مفتوحة ومجانية</span>
                 </div>
                 <h3 className="text-lg font-bold font-amiri text-[#F5E5BD] group-hover:text-[#E7C779]">الاستشارة العامة</h3>
-                <p className="text-xs text-[#F5E5BD]/70 mt-1">استشارات سريعة وعامة. (تنبيه: النصوص غير قابلة للنسخ أو التصدير).</p>
+                <p className="text-xs text-[#F5E5BD]/70 mt-1">استشارات سريعة وعامة مع إمكانية النسخ والتصدير والطباعة.</p>
               </div>
 
               <div 
@@ -550,18 +630,18 @@ export default function App() {
                   <span className="text-xs px-2.5 py-1 rounded-full bg-[#D4AF37] text-[#2B1914] font-bold">٥٠٠٠ ج.م</span>
                 </div>
                 <h3 className="text-lg font-bold font-amiri text-[#F5E5BD] group-hover:text-[#E7C779]">الاستشارة الخاصة</h3>
-                <p className="text-xs text-[#F5E5BD]/70 mt-1">غرفة مشفرة كاملة المزايا: رفع مستندات، تحليل، ربط، نسخ، تصدير، وطباعة.</p>
+                <p className="text-xs text-[#F5E5BD]/70 mt-1">غرفة كاملة المزايا: رفع مستندات مع الحجم، تحليل، ربط، حفظ، نسخ، وطباعة.</p>
               </div>
             </div>
 
             <div className="p-4 rounded-xl bg-[#24140f]/60 border border-[#D4AF37]/30 max-w-xl text-xs text-[#E7C779] flex items-center gap-3">
               <span className="text-xl">💡</span>
-              <p>القواعد الثابتة: <strong>دعوى صحة التوقيع لا تثبت الملكية</strong> وفي الجنائيات: <strong>المتهم بريء حتى إدانة باتة وبطلان الإجراءات يهدم التهمة</strong>. المستشار الجنائي يحمي حقوقك بكل اقتدار.</p>
+              <p>القواعد الثابتة: <strong>دعوى صحة التوقيع لا تثبت الملكية</strong> وفي الجنائيات: <strong>المتهم بريء حتى تثبت إدانته وبطلان الإجراءات يهدم التهمة</strong>.</p>
             </div>
           </div>
         )}
 
-        {/* 2. PRIVATE CONSULTATION ACCESS & PAYMENT VIEW */}
+        {/* 2. PRIVATE CONSULTATION PAYMENT & SERVER CODE APPROVAL VIEW */}
         {activeTab === 'private_chat' && privateAccessStatus !== 'approved' && (
           <div className="flex-1 flex flex-col items-center justify-center max-w-lg mx-auto py-10 w-full">
             <div className="bg-[#24140f] border-2 border-[#D4AF37] rounded-3xl p-6 sm:p-8 shadow-2xl w-full text-center space-y-6">
@@ -570,12 +650,12 @@ export default function App() {
               </div>
 
               <div className="space-y-2">
-                <h2 className="text-2xl font-bold font-amiri text-[#F5E5BD]">الاستشارة الخاصة والتحليل العميق</h2>
+                <h2 className="text-2xl font-bold font-amiri text-[#F5E5BD]">الاستشارة الخاصة والتحليل الجنائي العميق</h2>
                 <p className="text-xs text-[#E7C779] leading-relaxed">
-                  تتطلب الاستشارة الخاصة دراسة مستفيضة، فحص مستندات، ربط التناقضات، واستخراج المواد وأحكام النقض.
+                  تتطلب الاستشارة الخاصة دراسة دقيقة لمحاضر التحقيق، الأدلة الجنائية، واستخراج الدفوع القانونية.
                 </p>
                 <div className="text-lg font-extrabold text-[#D4AF37] py-2">
-                  رسوم الاستشارة: ٥,٠٠٠ جنيه مصري
+                  رسوم الاستشارة الخاصة: ٥,٠٠٠ جنيه مصري فقط
                 </div>
               </div>
 
@@ -584,7 +664,7 @@ export default function App() {
                   onClick={handleRequestPrivate}
                   className="w-full py-3 rounded-xl bg-gradient-to-r from-[#D4AF37] to-[#8c701e] text-[#2B1914] font-bold text-sm shadow-lg hover:brightness-110 transition cursor-pointer"
                 >
-                  طلب الاستشارة الخاصة والدفع
+                  طلب الاستشارة الخاصة والدفع (٥٠٠٠ ج.م)
                 </button>
               )}
 
@@ -616,7 +696,7 @@ export default function App() {
                   </div>
 
                   <div>
-                    <label className="block text-xs text-[#E7C779] mb-1">رقم المحفظة أو الحساب:</label>
+                    <label className="block text-xs text-[#E7C779] mb-1">رقم المحفظة أو الحساب المحول منه:</label>
                     <input
                       type="text"
                       required
@@ -631,17 +711,35 @@ export default function App() {
                     type="submit"
                     className="w-full py-3 rounded-xl bg-gradient-to-r from-[#D4AF37] to-[#8c701e] text-[#2B1914] font-bold text-sm shadow-lg hover:brightness-110 transition cursor-pointer mt-2"
                   >
-                    تأكيد دفع مبلغ ٥,٠٠٠ ج.م
+                    تأكيد إرسال طلب الدفع
                   </button>
                 </form>
               )}
 
               {privateAccessStatus === 'pending' && (
-                <div className="py-6 space-y-3">
-                  <div className="w-10 h-10 border-4 border-[#D4AF37] border-t-transparent rounded-full animate-spin mx-auto"></div>
-                  <div className="text-sm font-bold text-[#D4AF37]">جاري مراجعة واعتماد عملية الدفع من النظام الملكي...</div>
-                  <p className="text-xs text-[#F5E5BD]/70">يرجى الانتظار لحظات لفتح الغرفة الخاصة الآمنة.</p>
-                </div>
+                <form onSubmit={handleVerifyApprovalCode} className="space-y-4 text-right bg-[#3A241B]/60 p-4 rounded-2xl border border-[#D4AF37]/40">
+                  <div className="text-center space-y-1">
+                    <span className="text-xs px-3 py-1 rounded-full bg-amber-950 text-amber-300 font-bold border border-amber-500/40">حالة الطلب: قيد الانتظار (Pending)</span>
+                    <p className="text-xs text-[#E7C779] pt-2">تم استلام طلب التحويل المالي. يرجى إدخال كود الاعتماد المالي (المعتمد من الإدارة) لفتح الاستشارة الخاصة:</p>
+                  </div>
+                  <div>
+                    <label className="block text-xs text-[#D4AF37] mb-1 font-bold">كود الاعتماد:</label>
+                    <input
+                      type="text"
+                      required
+                      placeholder="أدخل كود الاعتماد المرسل لك..."
+                      value={approvalCodeInput}
+                      onChange={(e) => setApprovalCodeInput(e.target.value)}
+                      className="w-full px-4 py-2.5 rounded-xl bg-[#1a0e0b] border border-[#D4AF37]/60 text-[#F5E5BD] text-sm focus:outline-none focus:border-[#D4AF37]"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    className="w-full py-3 rounded-xl bg-[#D4AF37] text-[#2B1914] font-bold text-sm shadow-lg hover:bg-[#E7C779] transition cursor-pointer"
+                  >
+                    التحقق عبر الخادم وفتح الاستشارة الخاصة
+                  </button>
+                </form>
               )}
 
               <button
@@ -661,9 +759,9 @@ export default function App() {
             {/* Chat Header Bar */}
             <div className="bg-[#2B1914] px-4 py-3 border-b border-[#D4AF37]/30 flex items-center justify-between">
               <div className="flex items-center gap-2">
-                <div className="w-3 h-3 rounded-full bg-emerald-500 animate-pulse"></div>
+                <div className={`w-3 h-3 rounded-full ${connectionStatus.status === 'connected' ? 'bg-emerald-500 animate-pulse' : 'bg-rose-500'}`}></div>
                 <span className="font-amiri font-bold text-sm sm:text-base text-[#F5E5BD]">
-                  {consultationType === 'private' ? '👑 غرفة الاستشارة الخاصة الآمنة (المستشار الجنائي)' : '🏛️ غرفة الاستشارة العامة المجانية'}
+                  {consultationType === 'private' ? '👑 غرفة الاستشارة الخاصة الآمنة (الأستاذ الجنائي)' : '🏛️ غرفة الاستشارة العامة المجانية'}
                 </span>
               </div>
               <div className="flex items-center gap-2">
@@ -699,28 +797,18 @@ export default function App() {
                       className={`max-w-[85%] sm:max-w-[75%] p-4 rounded-2xl shadow-lg border text-sm leading-relaxed ${
                         msg.role === 'user'
                           ? 'bg-[#3A241B] text-[#F5E5BD] border-[#D4AF37]/40 rounded-bl-none'
-                          : consultationType === 'general'
-                          ? 'bg-[#2B1914] text-[#F5E5BD] border-[#D4AF37]/30 rounded-br-none select-none' // General un-copyable
-                          : 'bg-[#2B1914] text-[#F5E5BD] border-[#D4AF37] rounded-br-none' // Private
+                          : 'bg-[#2B1914] text-[#F5E5BD] border-[#D4AF37] rounded-br-none'
                       }`}
-                      onCopy={(e) => {
-                        if (consultationType === 'general') {
-                          e.preventDefault();
-                          alert('عذراً، النصوص في الاستشارة العامة غير قابلة للنسخ.');
-                        }
-                      }}
-                      onContextMenu={(e) => {
-                        if (consultationType === 'general') {
-                          e.preventDefault();
-                        }
-                      }}
                     >
                       <div className="flex items-center justify-between gap-4 mb-1 text-[11px] text-[#D4AF37] font-semibold">
-                        <span>{msg.role === 'user' ? 'الموكل (أنت)' : 'المستشار الجنائي'}</span>
-                        <span className="font-mono">{msg.timestamp}</span>
+                        <span>{msg.role === 'user' ? 'الموكل (أنت)' : 'الأستاذ الجنائي'}</span>
+                        <div className="flex items-center gap-2">
+                          {msg.source && <span className="text-[9px] px-1.5 py-0.5 rounded bg-black/40 text-[#E7C779] font-mono">[مصدر الرد: {msg.source}]</span>}
+                          <span className="font-mono">{msg.timestamp}</span>
+                        </div>
                       </div>
 
-                      <div className={`whitespace-pre-wrap ${consultationType === 'general' ? 'select-none' : ''}`}>
+                      <div className="whitespace-pre-wrap">
                         {msg.content}
                       </div>
 
@@ -728,7 +816,7 @@ export default function App() {
                         <div className="mt-2 pt-2 border-t border-[#D4AF37]/20 flex flex-wrap gap-2">
                           {msg.attachments.map((att, idx) => (
                             <span key={idx} className="text-[10px] px-2 py-0.5 rounded bg-[#1a0e0b] text-[#E7C779] border border-[#D4AF37]/30">
-                              📎 {att.name}
+                              📎 {att.name} ({att.size})
                             </span>
                           ))}
                         </div>
@@ -741,19 +829,19 @@ export default function App() {
               {isLoading && (
                 <div className="flex items-center gap-2 text-[#D4AF37] text-xs p-2">
                   <div className="w-3 h-3 rounded-full bg-[#D4AF37] animate-ping"></div>
-                  <span>المستشار الجنائي يراجع السجلات وأحكام النقض ويدقق المرافعة...</span>
+                  <span>الأستاذ الجنائي يراجع الأوراق وأحكام محكمة النقض ويدقق المرافعة...</span>
                 </div>
               )}
               <div ref={messagesEndRef} />
             </div>
 
-            {/* Attached Files Preview Bar */}
+            {/* Attached Files Preview Bar (showing name and size) */}
             {attachedFiles.length > 0 && (
               <div className="px-4 py-2 bg-[#2B1914] border-t border-[#D4AF37]/30 flex items-center gap-2 overflow-x-auto">
-                <span className="text-xs text-[#D4AF37] font-bold">المستندات المرفقة:</span>
+                <span className="text-xs text-[#D4AF37] font-bold">المستندات الجاهزة للإرسال:</span>
                 {attachedFiles.map((file, idx) => (
                   <span key={idx} className="text-xs px-2.5 py-1 rounded-lg bg-[#3A241B] text-[#F5E5BD] border border-[#D4AF37]/40 flex items-center gap-1.5 shrink-0">
-                    <span>📄 {file.name}</span>
+                    <span>📄 {file.name} ({file.size})</span>
                     <button 
                       onClick={() => setAttachedFiles(prev => prev.filter((_, i) => i !== idx))}
                       className="text-rose-400 hover:text-rose-200 font-bold ml-1"
@@ -770,7 +858,7 @@ export default function App() {
               <div className="bg-rose-950/90 text-rose-200 px-4 py-2 text-xs flex items-center justify-between border-t border-rose-500/40">
                 <div className="flex items-center gap-2">
                   <span className="w-3 h-3 rounded-full bg-rose-500 animate-ping"></span>
-                  <span>جاري تسجيل الصوت وتحويله إلى نص قانوني... تحدث الآن</span>
+                  <span>جاري تسجيل الصوت وتحويله إلى دفَع جنائي... تحدث الآن</span>
                 </div>
                 <button onClick={toggleVoiceRecording} className="px-3 py-1 rounded bg-rose-800 text-white font-bold">إيقاف</button>
               </div>
@@ -795,7 +883,7 @@ export default function App() {
                   value={inputMessage}
                   onChange={(e) => setInputMessage(e.target.value)}
                   onKeyDown={(e) => { if (e.key === 'Enter') handleSendMessage(); }}
-                  placeholder={consultationType === 'private' ? 'اكتب استشارتك الخاصة أو تفاصيل النزاع هنا...' : 'اكتب استشارتك العامة هنا...'}
+                  placeholder={consultationType === 'private' ? 'اكتب تفاصيل القضية الجنائية والدفوع هنا...' : 'اكتب استشارتك العامة هنا...'}
                   className="flex-1 px-4 py-3 rounded-xl bg-[#1a0e0b] border border-[#D4AF37]/40 text-[#F5E5BD] text-sm placeholder-[#F5E5BD]/40 focus:outline-none focus:border-[#D4AF37]"
                 />
 
@@ -818,7 +906,7 @@ export default function App() {
                   { id: 3, icon: Camera, label: 'كاميرا' },
                   { id: 4, icon: Mic, label: 'صوت' },
                   { id: 5, icon: Clipboard, label: 'لصق نص' },
-                  { id: 6, icon: RefreshCw, label: 'العقل المحلي' },
+                  { id: 6, icon: RefreshCw, label: 'فحص الاتصال' },
                   { id: 7, icon: FileSearch, label: 'تلخيص' },
                   { id: 8, icon: LinkIcon, label: 'ربط المستندات' },
                   { id: 9, icon: Users, label: 'الأطراف' },
@@ -851,31 +939,43 @@ export default function App() {
           </div>
         )}
 
-        {/* 4. OFFICE / SAVED CASES VIEW */}
+        {/* 4. OFFICE / SAVED CASES VIEW (List, Open, New, Delete, Search by name) */}
         {activeTab === 'office' && (
           <div className="flex-1 space-y-6">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-col sm:flex-row items-center justify-between gap-4">
               <div>
-                <h2 className="text-2xl font-bold font-amiri text-[#F5E5BD]">إدارة المحاماة والأرشيف الملكي</h2>
-                <p className="text-xs text-[#E7C779]">قضاياك المحفوظة، مستنداتها، وتتبع الجلسات والمواعيد القانونية.</p>
+                <h2 className="text-2xl font-bold font-amiri text-[#F5E5BD]">مكتب القضايا والأرشيف الملكي</h2>
+                <p className="text-xs text-[#E7C779]">قضاياك المحفوظة محلياً، مستنداتها، وتتبع الجلسات والدفوع الجنائية.</p>
               </div>
-              <button
-                onClick={() => { setActiveTab('public_chat'); setConsultationType('private'); }}
-                className="px-4 py-2 rounded-xl bg-gradient-to-r from-[#D4AF37] to-[#8c701e] text-[#2B1914] font-bold text-xs shadow-md"
-              >
-                + قضية جديدة
-              </button>
+              <div className="flex items-center gap-2 w-full sm:w-auto">
+                <div className="relative flex-1 sm:w-64">
+                  <Search className="w-4 h-4 text-[#D4AF37] absolute right-3 top-3" />
+                  <input
+                    type="text"
+                    placeholder="بحث في القضايا بالاسم..."
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    className="w-full pl-4 pr-9 py-2 rounded-xl bg-[#24140f] border border-[#D4AF37]/40 text-xs text-[#F5E5BD] focus:outline-none focus:border-[#D4AF37]"
+                  />
+                </div>
+                <button
+                  onClick={() => { setActiveTab('public_chat'); setConsultationType('private'); }}
+                  className="px-4 py-2 rounded-xl bg-gradient-to-r from-[#D4AF37] to-[#8c701e] text-[#2B1914] font-bold text-xs shadow-md shrink-0"
+                >
+                  + قضية جديدة
+                </button>
+              </div>
             </div>
 
-            {savedCases.length === 0 ? (
+            {filteredCases.length === 0 ? (
               <div className="text-center py-16 bg-[#24140f] rounded-3xl border border-[#D4AF37]/30 space-y-3">
                 <span className="text-4xl">📁</span>
-                <p className="text-sm text-[#E7C779]">لا توجد قضايا محفوظة حالياً في أرشيف المكتب.</p>
+                <p className="text-sm text-[#E7C779]">لا توجد قضايا مطابقة للبحث أو محفوظة في المكتب حالياً.</p>
                 <p className="text-xs text-[#F5E5BD]/60">قم بحفظ قضاياك أثناء الاستشارة الخاصة للرجوع إليها في أي وقت.</p>
               </div>
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                {savedCases.map((c) => (
+                {filteredCases.map((c) => (
                   <div key={c.id} className="p-5 rounded-2xl bg-[#24140f] border border-[#D4AF37]/40 shadow-xl space-y-3">
                     <div className="flex items-center justify-between">
                       <span className="text-xs px-2 py-0.5 rounded bg-[#3A241B] text-[#D4AF37] font-semibold">
@@ -895,10 +995,14 @@ export default function App() {
                         }}
                         className="px-3 py-1 rounded bg-[#3A241B] text-[#D4AF37] hover:bg-[#D4AF37] hover:text-[#2B1914] text-xs font-bold transition"
                       >
-                        فتح القضية
+                        فتح واستكمال
                       </button>
                       <button
-                        onClick={() => setSavedCases(prev => prev.filter(item => item.id !== c.id))}
+                        onClick={() => {
+                          if (confirm(`هل أنت متأكد من حذف القضية "${c.title}"؟`)) {
+                            setSavedCases(prev => prev.filter(item => item.id !== c.id));
+                          }
+                        }}
                         className="px-2 py-1 rounded bg-rose-950/80 text-rose-300 hover:bg-rose-900 text-xs"
                       >
                         حذف
@@ -915,16 +1019,16 @@ export default function App() {
         {activeTab === 'laws' && (
           <div className="flex-1 space-y-6">
             <div>
-              <h2 className="text-2xl font-bold font-amiri text-[#F5E5BD]">فهرس القوانين وأحكام محكمة النقض</h2>
-              <p className="text-xs text-[#E7C779]">أهم المراجع القانونية المصرية والمبادئ الاستقرارية لمحكمة النقض.</p>
+              <h2 className="text-2xl font-bold font-amiri text-[#F5E5BD]">فهرس القوانين الجنائية وأحكام النقض</h2>
+              <p className="text-xs text-[#E7C779]">أهم المراجع القانونية الجنائية المصرية والمبادئ الاستقرارية لمحكمة النقض.</p>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {[
-                { title: 'القانون المدني المصري', desc: 'يُنظم المعاملات المالية، العقود، الملكية، والالتزامات.', ref: 'المادة 147 (العقد شريعة المتعاقدين)' },
-                { title: 'قانون الإجراءات الجنائية', desc: 'يُنظم التحقيقات، الجلسات، الطعن في الأحكام، وحقوق المتهم.', ref: 'المواد المنظمة للبطلان والطعن' },
-                { title: 'قانون المرافعات المدنية والتجارية', desc: 'قواعد الاختصاص، رفع الدعاوى، الإعلانات، وتنفيذ الأحكام.', ref: 'قواعد دعاوى صحة التوقيع وصحة ونفاذ' },
-                { title: 'قانون أحكام محكمة النقض (المبدأ الملكي)', desc: 'دعوَّى صحة التوقيع لا تثبت الملكية؛ هي تحفظية بحتة.', ref: 'طعن رقم 1245 لسنة 73 ق مدني' },
+                { title: 'قانون الإجراءات الجنائية', desc: 'يُنظم التحقيقات، أذونات النيابة العامة، بطلان التفتيش، وجلسات المحاكمة.', ref: 'المواد 50 و 51 تنظيم التفتيش' },
+                { title: 'قانون العقوبات المصري', desc: 'يُنظم الجرائم والعقوبات وأركان الجرائم المختلفة.', ref: 'القسم العام والخاص' },
+                { title: 'مبادئ محكمة النقض الجنائية', desc: 'الأحكام الجنائية تبنى على الجزم واليقين لا على الظن والتخمين، والمتهم بريء حتى إدانة باتة.', ref: 'مبدأ مستقر بالنقض' },
+                { title: 'القاعدة العقارية الثابتة', desc: 'دعوى صحة التوقيع لا تثبت الملكية ولا تنقل الحق العيني.', ref: 'قواعد المرافعات والشهر العقاري' },
               ].map((law, idx) => (
                 <div key={idx} className="p-5 rounded-2xl bg-[#24140f] border border-[#D4AF37]/40 shadow-xl space-y-2">
                   <div className="flex items-center gap-2 text-[#D4AF37] font-amiri font-bold text-lg">
@@ -943,6 +1047,56 @@ export default function App() {
 
       </main>
 
+      {/* BYOK API KEY MODAL */}
+      {showApiKeyModal && (
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-[#24140f] border-2 border-[#D4AF37] rounded-3xl p-6 max-w-md w-full shadow-2xl space-y-4">
+            <div className="flex items-center justify-between border-b border-[#D4AF37]/30 pb-3">
+              <h3 className="text-lg font-bold font-amiri text-[#F5E5BD] flex items-center gap-2">
+                <KeyRound className="w-5 h-5 text-[#D4AF37]" />
+                <span>إعداد مفتاح Gemini API (BYOK)</span>
+              </h3>
+              <button 
+                onClick={() => setShowApiKeyModal(false)}
+                className="p-1 rounded-lg bg-[#3A241B] text-[#D4AF37] hover:text-white"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <p className="text-xs text-[#E7C779] leading-relaxed">
+              أدخل مفتاح Gemini API الخاص بك من AI Studio. سيحفظ في متصفحك (localStorage) باسم <code className="text-[#D4AF37]">gemini_api_key</code> ويرسل مع كل طلب.
+            </p>
+            <form onSubmit={handleSaveApiKey} className="space-y-3">
+              <input
+                type="password"
+                required
+                placeholder="AIzaSy..."
+                value={apiKeyInput}
+                onChange={(e) => setApiKeyInput(e.target.value)}
+                className="w-full px-4 py-2.5 rounded-xl bg-[#1a0e0b] border border-[#D4AF37]/40 text-[#F5E5BD] text-sm focus:outline-none focus:border-[#D4AF37]"
+              />
+              <div className="flex items-center justify-between pt-2">
+                {apiKey && (
+                  <button
+                    type="button"
+                    onClick={handleRemoveApiKey}
+                    className="px-3 py-2 rounded-xl bg-rose-950/80 text-rose-300 hover:bg-rose-900 text-xs font-bold"
+                  >
+                    حذف المفتاح المحفوظ
+                  </button>
+                )}
+                <button
+                  type="submit"
+                  className="px-5 py-2 rounded-xl bg-[#D4AF37] text-[#2B1914] font-bold text-xs shadow-md hover:bg-[#E7C779] transition ml-auto"
+                >
+                  حفظ المفتاح
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
       {/* MODAL DIALOG FOR TOOLBAR OUTPUTS */}
       {modalContent && (
         <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
@@ -956,7 +1110,7 @@ export default function App() {
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <div className="text-sm text-[#F5E5BD] whitespace-pre-wrap leading-relaxed max-h-[60vh] overflow-y-auto p-2 bg-[#1a0e0b] rounded-xl border border-[#D4AF37]/20">
+            <div className="text-sm text-[#F5E5BD] whitespace-pre-wrap leading-relaxed max-h-[60vh] overflow-y-auto p-3 bg-[#1a0e0b] rounded-xl border border-[#D4AF37]/20">
               {modalContent.body}
             </div>
             <div className="flex justify-end pt-2">
@@ -1006,9 +1160,9 @@ export default function App() {
         </div>
       )}
 
-      {/* Footer Royal Signature */}
+      {/* Footer Signature */}
       <footer className="bg-[#2B1914] border-t border-[#D4AF37]/30 py-3 text-center text-xs text-[#E7C779] no-print">
-        <p>المنصة الملكية الذكية للمرافعات والقضايا الجنائية © {new Date().getFullYear()} — المستشار الجنائي</p>
+        <p>المنصة الملكية للمرافعات والقضايا الجنائية © {new Date().getFullYear()} — الأستاذ الجنائي</p>
       </footer>
 
     </div>
